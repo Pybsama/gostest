@@ -297,6 +297,7 @@ func TestWrapperOptionsWithSeparateValues(t *testing.T) {
 		{"env --split-string='xz -d' f", []string{"env", "xz"}},
 		// An empty -S value leaves the next operand as the command.
 		{"env -S '' xz f", []string{"env", "xz"}},
+		{"env -S\"$x\" xz f", []string{"env"}},
 		// A lone - is -i.
 		{"env - xz f", []string{"env", "xz"}},
 		{"env - PATH=/bin xz f", []string{"env", "xz"}},
@@ -464,6 +465,36 @@ func TestCommandsFakerootEatmydataPkexec(t *testing.T) {
 		"eatmydata apt-get install x":           {"eatmydata", "apt-get"},
 		"pkexec gparted":                        {"pkexec", "gparted"},
 		"pkexec --user bob --keep-cwd jq .":     {"pkexec", "jq"},
+	}
+	for script, want := range tests {
+		if got := Commands(script); !slices.Equal(got, want) {
+			t.Errorf("Commands(%q) = %q, want %q", script, got, want)
+		}
+	}
+}
+
+func TestCommandsScriptCommand(t *testing.T) {
+	tests := map[string][]string{
+		"script -c curl /dev/null":            {"script", "curl"},
+		"script -qec 'jq . f' /dev/null":      {"script", "jq"},
+		"script -qeccurl /dev/null":           {"script", "curl"},
+		"script --command='curl x' log":       {"script", "curl"},
+		"script --command 'gzip f; curl x' l": {"script", "gzip", "curl"},
+		"script -c \"$cmd\" log; tar xf a":    {"script", "tar"},
+		// A value only known at run time is not the next word.
+		"script -c\"$cmd\" jq":         {"script"},
+		"script --command=\"$cmd\" jq": {"script"},
+		// The operand is the log file.
+		"script out.log": {"script"},
+		// After -- comes the command, run with the shell.
+		"script log -- jq .; tar xf a": {"script", "jq", "tar"},
+		"script -q -- 'jq . | xz'":     {"script", "jq", "xz"},
+		"script -- jq \"$f\" xz":       {"script", "jq"},
+		"script -- \"$cmd\" jq":        {"script"},
+		// Here c is the value of -O, and after -- it is the command.
+		"script -Oc log":        {"script"},
+		"script -- -c 'jq .'":   {"script"},
+		"script -T t -c jq log": {"script", "jq"},
 	}
 	for script, want := range tests {
 		if got := Commands(script); !slices.Equal(got, want) {
