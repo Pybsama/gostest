@@ -238,10 +238,11 @@ func Load(path string) (Config, error) {
 }
 
 func parse(b []byte) (Config, error) {
-	var c Config
 	if len(bytes.TrimSpace(b)) == 0 {
-		return c, errors.New("empty file: write {} for an empty configuration")
+		return Config{}, errors.New("empty file: write {} for an empty configuration")
 	}
+	// Decode into a pointer so JSON null is distinct from an empty object.
+	var c *Config
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -250,7 +251,10 @@ func parse(b []byte) (Config, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("unexpected data after the configuration object")
 	}
-	return c, c.validate()
+	if c == nil {
+		return Config{}, errors.New("null is not a JSON object: write {} for an empty configuration")
+	}
+	return *c, c.validate()
 }
 
 func (c Config) validate() error {
