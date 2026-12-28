@@ -41,6 +41,8 @@ func TestCommands(t *testing.T) {
 		{"command substitution", "x=$(git rev-parse HEAD); echo \"$(date +%s)\"", []string{"git", "date"}},
 		{"nested substitution", "echo $(basename $(dirname $(pwd)))", []string{"basename", "dirname"}},
 		{"backticks", "v=`uname -r`", []string{"uname"}},
+		{"negated arithmetic", "if !((count)); then ls; fi", []string{"ls"}},
+		{"glob in command name", "!(skip).sh; date", []string{"date"}},
 		{"arithmetic is not a command", "echo $((1 + 2)); i=$(( i * 3 ))", nil},
 		{"parameter expansion", "echo ${x:-$(id -u)} ${#y} ${z//a/b}", []string{"id"}},
 		{"process substitution", "diff <(sort a) <(sort b)", []string{"diff", "sort"}},

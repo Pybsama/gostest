@@ -290,6 +290,9 @@ type token struct {
 	// dynamic words contain expansions or globs: their value is only
 	// known at run time.
 	dynamic bool
+	// negated holds the parenthesized part of !(...). Only the parser knows
+	// whether it is a negated subshell or a pattern.
+	negated string
 	// subs are the command substitutions in the token (or, for a newline,
 	// in the heredoc bodies it ends), parsed after the token itself.
 	subs []string
@@ -436,10 +439,30 @@ func (l *lexer) word() token {
 	var b strings.Builder
 	var t token
 	start := l.i
+	globDepth, firstGlobEnd := 0, 0
 loop:
 	for l.i < len(l.s) {
 		c := l.s[l.i]
 		switch {
+		case l.peek(1) == '(' && strings.IndexByte("?*+@!", c) >= 0:
+			// Keep an extended glob in this word. Quotes, escapes and
+			// substitutions inside the pattern still use the usual rules.
+			globDepth++
+			t.dynamic = true
+			b.WriteString(l.s[l.i : l.i+2])
+			l.i += 2
+		case globDepth > 0 && strings.IndexByte(" \t\r\n;&|()<>", c) >= 0:
+			switch c {
+			case '(':
+				globDepth++
+			case ')':
+				globDepth--
+				if globDepth == 0 && firstGlobEnd == 0 {
+					firstGlobEnd = l.i + 1
+				}
+			}
+			b.WriteByte(c)
+			l.i++
 		case strings.IndexByte(" \t\r\n;&|)", c) >= 0:
 			break loop
 		case c == '(':
@@ -493,6 +516,10 @@ loop:
 			b.WriteByte(c)
 			l.i++
 		}
+	}
+	if firstGlobEnd == l.i && strings.HasPrefix(l.s[start:], "!(") {
+		// Keep the parentheses so !((...)) remains arithmetic.
+		t.negated = l.s[start+1 : l.i]
 	}
 	t.word = b.String()
 	return t
@@ -790,6 +817,13 @@ func (p *parser) word(i int) int {
 
 func (p *parser) command(i int) int {
 	t := p.toks[i]
+	if t.negated != "" {
+		// In command position !(...) negates a subshell. Parse its
+		// whole body instead of just the substitutions it contains.
+		p.toks[i].subs = []string{t.negated}
+		p.reset(modeArgs)
+		return i + 1
+	}
 	w := t.word
 	if !t.quoted {
 		switch w {
