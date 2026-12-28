@@ -93,6 +93,7 @@ func TestLoadErrors(t *testing.T) {
 	tests := map[string]string{
 		"empty file":           ``,
 		"not an object":        `[]`,
+		"null":                 " \tnull\r\n",
 		"syntax error":         `{"distros": [}`,
 		"unknown field":        `{"distro": ["alpine"]}`,
 		"trailing data":        `{} {}`,
@@ -401,6 +402,7 @@ func TestSaveDependenciesRefusesInvalidFile(t *testing.T) {
 		"syntax error":  `{"dependencies": [`,
 		"unknown field": `{"distro": ["alpine"]}`,
 		"not an object": `["jq"]`,
+		"null":          `null`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := writeConfig(t, content)

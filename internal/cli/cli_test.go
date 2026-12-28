@@ -320,6 +320,19 @@ func TestInvalidConfigIsAUsageError(t *testing.T) {
 	}
 }
 
+func TestNullConfigIsAUsageError(t *testing.T) {
+	for _, args := range [][]string{{"true"}, {"--save-deps", "jq"}} {
+		t.Run(args[0], func(t *testing.T) {
+			h := newHarness(t)
+			h.writeConfig(t, `null`)
+			expectExit(t, h, h.run(args...), ExitUsage)
+			if msg := h.stderr.String(); !strings.Contains(msg, ".gostest.json") || !strings.Contains(msg, "null") {
+				t.Errorf("stderr should identify the invalid config: %s", msg)
+			}
+		})
+	}
+}
+
 func TestAllPass(t *testing.T) {
 	h := newHarness(t)
 	expectExit(t, h, h.run("-d", "alpine,debian", "echo ok"), ExitOK)
