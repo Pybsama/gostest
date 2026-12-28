@@ -293,6 +293,8 @@ type token struct {
 	// negated holds the parenthesized part of !(...). Only the parser knows
 	// whether it is a negated subshell or a pattern.
 	negated string
+	// tail includes the rest of the script if the glob may end too early.
+	tail string
 	// subs are the command substitutions in the token (or, for a newline,
 	// in the heredoc bodies it ends), parsed after the token itself.
 	subs []string
@@ -517,9 +519,13 @@ loop:
 			l.i++
 		}
 	}
-	if firstGlobEnd == l.i && strings.HasPrefix(l.s[start:], "!(") {
+	if (firstGlobEnd == l.i || firstGlobEnd == 0) && strings.HasPrefix(l.s[start:], "!(") {
+		// A quote in a comment or heredoc can hide the closing parenthesis.
 		// Keep the parentheses so !((...)) remains arithmetic.
 		t.negated = l.s[start+1 : l.i]
+		if l.i < len(l.s) && (strings.Contains(t.negated, "#") || strings.Contains(t.negated, "<<")) {
+			t.tail = l.s[start+1:]
+		}
 	}
 	t.word = b.String()
 	return t
@@ -818,6 +824,19 @@ func (p *parser) word(i int) int {
 func (p *parser) command(i int) int {
 	t := p.toks[i]
 	if t.negated != "" {
+		if t.tail != "" {
+			// A ')' in a comment or heredoc can also end the pattern
+			// too early. Only re-lex the tail if the shell lexer
+			// doesn't see that closing parenthesis.
+			l := lexer{s: t.negated}
+			l.run()
+			if l.toks[len(l.toks)-1].op != ")" {
+				l = lexer{s: t.tail}
+				l.run()
+				p.toks = append(p.toks[:i], l.toks...)
+				return i
+			}
+		}
 		// In command position !(...) negates a subshell. Parse its
 		// whole body instead of just the substitutions it contains.
 		p.toks[i].subs = []string{t.negated}

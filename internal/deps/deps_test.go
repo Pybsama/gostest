@@ -56,6 +56,8 @@ func TestCommands(t *testing.T) {
 		{"two heredocs", "cat <<A <<B\na\nA\nb\nB\ntr a b", []string{"cat", "tr"}},
 		{"extended glob arguments", "ls *.@(jpg|png) ?(one|two) *(red|blue) +(a|b)", []string{"ls"}},
 		{"negated glob", "shopt -s extglob; rm !(keep|lib)", []string{"rm"}},
+		{"hash in negated glob", "ls !(#tag|lib); date", []string{"ls", "date"}},
+		{"closing parenthesis in negated heredoc", "!(cat <<'EOF'\n) don't stop\nEOF\n); jq .", []string{"cat", "jq"}},
 		{"case with extended glob", "case $x in +([0-9])) foo;; !(a|b)) baz;; esac; bar", []string{"foo", "baz", "bar"}},
 		{"nested globs", "ls dir/@(foo|+(bar|baz)).txt; date", []string{"ls", "date"}},
 		{"glob with substitutions", "ls @(a|$(basename file)|'$(literal)'); date", []string{"ls", "basename", "date"}},
