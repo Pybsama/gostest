@@ -60,6 +60,8 @@ func TestCommands(t *testing.T) {
 		{"nested globs", "ls dir/@(foo|+(bar|baz)).txt; date", []string{"ls", "date"}},
 		{"glob with substitutions", "ls @(a|$(basename file)|'$(literal)'); date", []string{"ls", "basename", "date"}},
 		{"negated subshell", "if !(grep x f | sort); then notify-send failed; fi", []string{"grep", "sort", "notify-send"}},
+		{"comment in negated subshell", "if !(\n  # don't stop\n  grep x f\n); then curl y; fi\njq .", []string{"grep", "curl", "jq"}},
+		{"heredoc in negated subshell", "if !(cat <<EOF\ndon't stop\nEOF\n); then curl y; fi\njq .", []string{"cat", "curl", "jq"}},
 		{"subshell and group", "(cd x && make); { gzip f; }", []string{"make", "gzip"}},
 		{"if", "if grep -q x f; then curl a; elif wget b; then :; else jq c; fi", []string{"grep", "curl", "wget", "jq"}},
 		{"negation", "if ! command -v git >/dev/null; then apt-get install git; fi", []string{"git", "apt-get"}},
