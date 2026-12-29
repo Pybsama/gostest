@@ -446,14 +446,11 @@ func (l *lexer) heredocBodies() {
 // even when the last character of the name is a glob operator (warn!()).
 var funcBodyRe = regexp.MustCompile(`^\([ \t]*\)[ \t\r\n]*[({]`)
 
-// A case pattern can close with ')' without a matching '('.
-var caseStartRe = regexp.MustCompile(`[ \t\r\n;&|(]case[ \t]+.*[ \t]in[ \t(]`)
-
 func (l *lexer) word() token {
 	var b strings.Builder
 	var t token
 	start := l.i
-	globDepth, firstGlobEnd := 0, 0
+	globDepth := 0
 loop:
 	for l.i < len(l.s) {
 		c := l.s[l.i]
@@ -476,9 +473,6 @@ loop:
 				globDepth++
 			case ')':
 				globDepth--
-				if globDepth == 0 && firstGlobEnd == 0 {
-					firstGlobEnd = l.i + 1
-				}
 			}
 			b.WriteByte(c)
 			l.i++
@@ -537,16 +531,7 @@ loop:
 		}
 	}
 	if strings.HasPrefix(l.s[start:], "!(") {
-		// A suffix like .sh in !(skip).sh makes this a glob. Don't
-		// trust that boundary across lines or a case pattern: a quote
-		// in a comment or heredoc can hide the real closing parenthesis.
-		if firstGlobEnd == 0 {
-			firstGlobEnd = l.i
-		}
-		pattern := l.s[start:firstGlobEnd]
-		if firstGlobEnd == l.i || strings.Contains(pattern, "\n") || caseStartRe.MatchString(pattern) {
-			t.negated = start + 1
-		}
+		t.negated = start + 1
 	}
 	t.word = b.String()
 	return t
