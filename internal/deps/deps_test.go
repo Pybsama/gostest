@@ -491,6 +491,37 @@ func TestCommandsFakerootEatmydataPkexec(t *testing.T) {
 	}
 }
 
+func TestCommandsSg(t *testing.T) {
+	tests := map[string][]string{
+		"sg docker -c 'docker ps'":        {"sg", "docker"},
+		"sg docker -c \"jq . f; curl x\"": {"sg", "jq", "curl"},
+		"sg docker jq . f":                {"sg", "jq"},
+		"sg - docker -c 'curl x'":         {"sg", "curl"},
+		"sg -l docker -c 'jq . f'":        {"sg", "jq"},
+		"sg -l docker 'jq . f'":           {"sg", "jq"},
+		"sg docker":                       {"sg"},
+		"sg docker -c \"$cmd\"; tar xf a": {"sg", "tar"},
+		// Only the word after the group is the command; sg ignores the
+		// others.
+		"sg wheel make install curl": {"sg", "make"},
+		// The sg of util-linux reads its options in any position.
+		"sg docker --command 'jq . f'":    {"sg", "jq"},
+		"sg docker --command='jq . f'":    {"sg", "jq"},
+		"sg docker '-cjq . f'":            {"sg", "jq"},
+		"sg '-cjq . f' docker":            {"sg", "jq"},
+		"sg -c 'jq . f' docker curl":      {"sg", "jq"},
+		"sg --command 'jq . f' docker":    {"sg", "jq"},
+		"sg -c \"$cmd\" docker; tar xf a": {"sg", "tar"},
+		"sg docker -- 'jq . f'":           {"sg", "jq"},
+		"sg docker --version curl":        {"sg"},
+	}
+	for script, want := range tests {
+		if got := Commands(script); !slices.Equal(got, want) {
+			t.Errorf("Commands(%q) = %q, want %q", script, got, want)
+		}
+	}
+}
+
 func TestCommandsStraceNsenter(t *testing.T) {
 	tests := map[string][]string{
 		"strace jq .":                             {"strace", "jq"},
