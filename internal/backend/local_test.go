@@ -3,7 +3,9 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -112,6 +114,12 @@ func TestLocalTimeout(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Errorf("timeout took %v", elapsed)
 	}
+
+	// A timeout can expire before the shell starts. It is still a timeout.
+	res = runLocal(t, Spec{Command: "sleep 10", Timeout: time.Nanosecond})
+	if !res.TimedOut || res.ExitCode != ExitTimeout {
+		t.Errorf("expired before the start: got %+v, want TimedOut and exit code %d", res, ExitTimeout)
+	}
 }
 
 func TestLocalTimeoutKillsChildProcesses(t *testing.T) {
@@ -164,12 +172,54 @@ func TestLocalInheritsEnvironment(t *testing.T) {
 }
 
 func TestLocalBackgroundProcessHoldingOutput(t *testing.T) {
-	// The shell exits at once; the background process keeps the pipes open.
-	res, err := Local{}.Run(context.Background(), Spec{Command: "sleep 4 & echo hi"})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid is not installed")
+	}
+	// The job leaves the process group, so it survives the shell and keeps the
+	// pipes open. What it prints after the shell exits is not in the result.
+	marker := filepath.Join(t.TempDir(), "started")
+	start := time.Now()
+	res := runLocal(t, Spec{
+		Command: "setsid sh -c 'touch \"$0\"; sleep 1; echo late; sleep 9' '" + marker + "' & " +
+			"until [ -e '" + marker + "' ]; do sleep 0.01; done; echo hi",
+		// Shorter than the job, so waiting for it would look like a timeout.
+		Timeout: 1900 * time.Millisecond,
+	})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("Run took %v, want it to end with the shell", elapsed)
 	}
 	if res.ExitCode != 0 || res.TimedOut || res.Stdout != "hi\n" {
-		t.Fatalf("result = %+v, want exit 0 and stdout %q", res, "hi\n")
+		t.Errorf("result = %+v, want exit 0 and stdout %q", res, "hi\n")
+	}
+
+	// Not waiting for the pipes to close must not lose what is already in them.
+	// Repeated because a loss depends on how far the reader got at the exit.
+	const pipeSize = 64 << 10
+	for range 100 {
+		res := runLocal(t, Spec{Command: fmt.Sprintf("exec dd if=/dev/zero bs=%d count=1 2>/dev/null", pipeSize)})
+		if len(res.Stdout) != pipeSize {
+			t.Fatalf("captured %d bytes, want the full pipe buffer of %d", len(res.Stdout), pipeSize)
+		}
+	}
+}
+
+func TestLocalIgnoresOutputAfterShellExits(t *testing.T) {
+	// A container stops when its shell exits, so the reference must not
+	// capture what a background job prints later.
+	res := runLocal(t, Spec{Command: "(sleep 1; echo late) & echo hi"})
+	if res.Stdout != "hi\n" {
+		t.Fatalf("stdout = %q, want %q", res.Stdout, "hi\n")
+	}
+	if res.Duration > 900*time.Millisecond {
+		t.Fatalf("duration = %v, want the shell's own run time", res.Duration)
+	}
+}
+
+func TestLocalStopsBackgroundJobsWhenShellExits(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "marker")
+	runLocal(t, Spec{Command: "(sleep 0.5; touch '" + marker + "') >/dev/null 2>&1 &"})
+	time.Sleep(time.Second)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a background job kept running on the host after the shell exited")
 	}
 }

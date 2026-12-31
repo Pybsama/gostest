@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -35,8 +37,9 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 	return context.WithCancel(ctx)
 }
 
-// runProcess runs name with args in its own process group. When the
-// timeout expires the whole group is killed and the result is marked
+// runProcess runs name with args in its own process group. The whole group
+// is killed when the process exits, so nothing it started in the group
+// outlives it, and when the timeout expires, which marks the result
 // TimedOut; when ctx itself ends, ctx.Err() is returned.
 func runProcess(ctx context.Context, timeout time.Duration, dir string, stdin io.Reader, name string, args ...string) (Result, error) {
 	return runCapped(ctx, MaxOutput, timeout, dir, stdin, name, args...)
@@ -49,28 +52,67 @@ func runCapped(ctx context.Context, limit int, timeout time.Duration, dir string
 
 	stdout := &limitedBuffer{limit: limit}
 	stderr := &limitedBuffer{limit: limit}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return Result{}, err
+	}
+	defer outR.Close()
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		outW.Close()
+		return Result{}, err
+	}
+	defer errR.Close()
 	cmd := exec.CommandContext(runCtx, name, args...)
 	cmd.Dir = dir
 	cmd.Stdin = stdin
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// With *os.File outputs, Wait returns when the process exits instead of
+	// waiting for every process that inherited the pipes.
+	cmd.Stdout, cmd.Stderr = outW, errW
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	// Stop waiting for output pipes shortly after the kill, even if some
-	// process outside the group still holds them open.
-	cmd.WaitDelay = 2 * time.Second
 
 	start := time.Now()
-	err := cmd.Run()
+	err = cmd.Start()
+	outW.Close()
+	errW.Close()
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return Result{}, ctx.Err()
+	case errors.Is(err, context.DeadlineExceeded):
+		// Start refuses to run a command whose timeout has already expired.
+		return Result{TimedOut: true, ExitCode: ExitTimeout}, nil
+	default:
+		return Result{}, err
+	}
+	var copying sync.WaitGroup
+	copying.Go(func() { io.Copy(stdout, outR) })
+	copying.Go(func() { io.Copy(stderr, errR) })
+	err = cmd.Wait()
+	duration := time.Since(start)
+	timedOut := runCtx.Err() != nil
+	// A container stops when its shell exits: end the jobs left in the
+	// background the same way, so they neither print later nor keep running.
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	// shortcut: a process that left the group (setsid) keeps running and can
+	// hold the pipes open, so do not wait for EOF: stop the copies and take
+	// only what is already in the pipes. Track it if it must be stopped too.
+	outR.SetReadDeadline(time.Now())
+	errR.SetReadDeadline(time.Now())
+	copying.Wait()
+	drain(stdout, outR)
+	drain(stderr, errR)
 	res := Result{
 		Stdout:    stdout.buf.String(),
 		Stderr:    stderr.buf.String(),
 		Truncated: stdout.truncated || stderr.truncated,
-		Duration:  time.Since(start),
+		Duration:  duration,
 	}
 	switch {
 	case ctx.Err() != nil:
 		return res, ctx.Err()
-	case runCtx.Err() != nil:
+	case timedOut:
 		res.TimedOut = true
 		res.ExitCode = ExitTimeout
 		return res, nil
@@ -80,12 +122,24 @@ func runCapped(ctx context.Context, limit int, timeout time.Duration, dir string
 		res.ExitCode = exitCode(exitErr)
 		return res, nil
 	}
-	if errors.Is(err, exec.ErrWaitDelay) {
-		// The command succeeded, but a process it left in the background
-		// still held the output pipes after WaitDelay.
-		return res, nil
-	}
 	return res, err
+}
+
+// drain copies what the pipe r holds right now to w, without waiting for more.
+// It reads once, so that a process that never stops writing cannot hold it.
+func drain(w io.Writer, r *os.File) {
+	conn, err := r.SyscallConn()
+	if err != nil {
+		return
+	}
+	r.SetReadDeadline(time.Time{}) // an expired deadline makes conn.Read fail
+	buf := make([]byte, 1<<20)     // the largest pipe an unprivileged Linux process can set
+	conn.Read(func(fd uintptr) bool {
+		if n, _ := syscall.Read(int(fd), buf); n > 0 {
+			w.Write(buf[:n])
+		}
+		return true // never wait for the pipe to become readable
+	})
 }
 
 // exitCode reports 128+signal for signalled processes, like a shell does.
