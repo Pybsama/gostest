@@ -8,6 +8,7 @@ import (
 
 	"github.com/emre-tiryaki/gostest/internal/backend"
 	"github.com/emre-tiryaki/gostest/internal/compare"
+	"github.com/emre-tiryaki/gostest/internal/distro"
 )
 
 var dashCtx = Context{Distro: "debian", Shell: "dash", RefShell: "bash"}
@@ -830,4 +831,65 @@ func TestMacOSDifferences(t *testing.T) {
 func TestBash4HintsAreOnlyForMacOS(t *testing.T) {
 	mustFind(t, explainStderr("sh: mapfile: command not found\n", 0, 127, dashCtx), KindBashism, "while read")
 	mustNotFind(t, explainStderr("sed: 1: \"f\": invalid command code f\n", 0, 1, dashCtx), KindUnsupportedOption)
+}
+
+// FuzzExplain exercises arbitrary stderr without needing a shell or container.
+// Seed messages are drawn from the existing shell and wrapper regressions.
+func FuzzExplain(f *testing.F) {
+	f.Add("", "", false, false)
+	f.Add("", "sh: 1: fzf: not found\n", false, false)
+	f.Add("sh: 1: fzf: not found\n", "sh: 1: fzf: not found\n", false, false)
+	f.Add("", "sh: 1: fzf: not found\n", false, true)
+	f.Add("", "sh: 1: [[: not found\n", false, false)
+	f.Add("", "timeout: can't execute 'jq': No such file or directory\n", false, false)
+	f.Add("", "sh: 1: fzf: not found\nbash: fzf: command not found\n", false, false)
+	f.Add("first\nsecond\n", "second\nfirst\n", true, false)
+	f.Add("first\nsecond\n", "second\nfirst\n", false, false)
+	f.Add("warn\r\n", "warn\n", false, false)
+	f.Add("", "\xff\x00", false, false)
+	f.Add("", "sh: 1: ./run.sh: not found\n", false, false)
+	f.Add("", "./a.sh: line 2: declare: -A: invalid option\n", false, false)
+	f.Add("", "./s.sh: 2: /mnt/c/Windows/CLIP.EXE: not found\n", false, false)
+	f.Add("", "6.6.87.2-microsoft-standard-WSL2\n", false, false)
+
+	f.Fuzz(func(t *testing.T, refStderr, gotStderr string, strict, ignore bool) {
+		// Keep the fuzz worker focused on diagnostic parsing rather than
+		// spending its time constructing large line diffs.
+		if len(refStderr)+len(gotStderr) > 8192 {
+			return
+		}
+		ref := backend.Result{Stderr: refStderr}
+		got := backend.Result{Stderr: gotStderr}
+		cmp := compare.Compare(ref, got, compare.Options{
+			StrictOrder:  strict,
+			IgnoreStderr: ignore,
+		})
+		for _, name := range MissingCommands(ref, got) {
+			if !distro.ValidCommandName(name) {
+				t.Fatalf("invalid command name %q", name)
+			}
+		}
+		for _, c := range []Context{dashCtx, macosCtx, wslCtx} {
+			reasons := Explain(ref, got, cmp, c)
+			if cmp.Match() {
+				if len(reasons) != 0 {
+					t.Fatalf("%s: matching runs need no reasons: %+v", c.Distro, reasons)
+				}
+				continue
+			}
+			if len(reasons) == 0 {
+				t.Fatalf("%s: different stderr needs an explanation", c.Distro)
+			}
+			seen := make(map[Reason]bool)
+			for _, r := range reasons {
+				if r.Kind == "" || r.Message == "" {
+					t.Fatalf("%s: empty reason: %+v", c.Distro, r)
+				}
+				if seen[r] {
+					t.Fatalf("%s: duplicate reason: %+v", c.Distro, r)
+				}
+				seen[r] = true
+			}
+		}
+	})
 }
