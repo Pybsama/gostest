@@ -279,10 +279,12 @@ func (r *result) parse(src string) {
 	for _, name := range findCheckers(src) {
 		r.checkers[name] = true
 	}
-	l := &lexer{s: src}
-	l.run()
-	p := &parser{toks: l.toks, res: r}
-	p.run()
+	p := &parser{lexer: lexer{s: src}, res: r}
+	for p.i < len(src) {
+		p.toks = p.toks[:0]
+		p.lex()
+		p.run()
+	}
 }
 
 // --- lexer ---
@@ -296,6 +298,8 @@ type token struct {
 	// dynamic words contain expansions or globs: their value is only
 	// known at run time.
 	dynamic bool
+	// negated is the offset of '(' in a possible negated subshell.
+	negated int
 	// subs are the command substitutions in the token (or, for a newline,
 	// in the heredoc bodies it ends), parsed after the token itself.
 	subs []string
@@ -328,7 +332,9 @@ func (l *lexer) emit(t token) {
 
 func isOpStart(c byte) bool { return strings.IndexByte(";&|()<>", c) >= 0 }
 
-func (l *lexer) run() {
+// lex pauses at a possible negated subshell. Only the parser knows
+// whether !(...) is in command position or is a glob argument.
+func (l *lexer) lex() {
 	for l.i < len(l.s) {
 		c := l.s[l.i]
 		switch {
@@ -355,7 +361,11 @@ func (l *lexer) run() {
 		case c >= '0' && c <= '9' && l.ioNumber():
 		default:
 			start := l.i
-			l.emit(l.word())
+			t := l.word()
+			l.emit(t)
+			if t.negated != 0 {
+				return
+			}
 			if l.i == start {
 				l.i++
 			}
@@ -438,14 +448,40 @@ func (l *lexer) heredocBodies() {
 	l.pending = nil
 }
 
+// Empty parentheses followed by a function body belong to the definition,
+// even when the last character of the name is a glob operator (warn!()).
+var funcBodyRe = regexp.MustCompile(`^\([ \t]*\)[ \t\r\n]*[({]`)
+
 func (l *lexer) word() token {
 	var b strings.Builder
 	var t token
 	start := l.i
+	globDepth := 0
 loop:
 	for l.i < len(l.s) {
 		c := l.s[l.i]
 		switch {
+		case l.peek(1) == '(' && strings.IndexByte("?*+@!", c) >= 0:
+			if l.i > start && globDepth == 0 && funcBodyRe.MatchString(l.s[l.i+1:]) {
+				b.WriteByte(c)
+				l.i++
+				break loop
+			}
+			// Keep an extended glob in this word. Quotes, escapes and
+			// substitutions inside the pattern still use the usual rules.
+			globDepth++
+			t.dynamic = true
+			b.WriteString(l.s[l.i : l.i+2])
+			l.i += 2
+		case globDepth > 0 && strings.IndexByte(" \t\r\n;&|()<>", c) >= 0:
+			switch c {
+			case '(':
+				globDepth++
+			case ')':
+				globDepth--
+			}
+			b.WriteByte(c)
+			l.i++
 		case strings.IndexByte(" \t\r\n;&|)", c) >= 0:
 			break loop
 		case c == '(':
@@ -499,6 +535,9 @@ loop:
 			b.WriteByte(c)
 			l.i++
 		}
+	}
+	if strings.HasPrefix(l.s[start:], "!(") {
+		t.negated = start + 1
 	}
 	t.word = b.String()
 	return t
@@ -674,7 +713,7 @@ const (
 )
 
 type parser struct {
-	toks []token
+	lexer
 	res  *result
 	mode mode
 
@@ -796,6 +835,13 @@ func (p *parser) word(i int) int {
 
 func (p *parser) command(i int) int {
 	t := p.toks[i]
+	if t.negated != 0 {
+		// Consume only '!'. Let the ordinary shell lexer handle the
+		// subshell, including its comments, heredocs and case patterns.
+		p.i = t.negated
+		p.toks[i].subs = nil
+		return i + 1
+	}
 	w := t.word
 	if !t.quoted {
 		switch w {
@@ -815,6 +861,10 @@ func (p *parser) command(i int) int {
 			// shell. Substitutions in the skipped tokens are still
 			// parsed by run.
 			for j := i + 1; j < len(p.toks); j++ {
+				if p.toks[j].negated != 0 {
+					// Inside [[ ... ]] this is a pattern. Keep looking for ]].
+					p.lex()
+				}
 				if p.toks[j].word == "]]" && !p.toks[j].quoted {
 					p.args("")
 					return j + 1
@@ -950,6 +1000,9 @@ func (p *parser) arg(i int) int {
 			// env - is env -i; env and sudo read options after VAR=value.
 		case spec.skipFirst && p.operands == 0:
 			p.operands++
+		case p.cur == "time" && t.negated != 0:
+			// time is a shell keyword, so it can time a negated subshell.
+			return p.command(i)
 		case t.dynamic:
 			p.args("")
 		case p.cur == "watch" && !p.exec:
