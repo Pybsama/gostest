@@ -240,12 +240,17 @@ func TestDefaultDir(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("GOSTEST_CACHE_DIR", "")
 	t.Setenv("XDG_CACHE_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	root, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := DefaultDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != filepath.Join(tmp, "gostest") {
-		t.Fatalf("DefaultDir = %q, want %q", got, filepath.Join(tmp, "gostest"))
+	if want := filepath.Join(root, "gostest"); got != want {
+		t.Fatalf("DefaultDir = %q, want %q", got, want)
 	}
 }
 

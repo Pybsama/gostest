@@ -17,8 +17,8 @@ func writeFile(t *testing.T, name, content string, mode os.FileMode) string {
 	return p
 }
 
-// staticBinary builds a tiny Go program without cgo, which links
-// statically.
+// staticBinary builds a static ELF for inspection, even on non-ELF hosts.
+// The test never runs it.
 func staticBinary(t *testing.T) string {
 	t.Helper()
 	gobin, err := exec.LookPath("go")
@@ -35,7 +35,7 @@ func staticBinary(t *testing.T) string {
 	out := filepath.Join(dir, "probe")
 	cmd := exec.Command(gobin, "build", "-o", out, ".")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building a static binary: %v\n%s", err, b)
 	}
