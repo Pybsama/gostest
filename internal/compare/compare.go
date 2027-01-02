@@ -183,7 +183,12 @@ func (c Comparison) Reordered() bool { return c.StdoutReordered || c.StderrReord
 // SameLines reports whether a and b contain the same lines, counting
 // duplicates, in any order.
 func SameLines(a, b string) bool {
-	a, b = normalize(a), normalize(b)
+	return sameNormalizedLines(normalize(a), normalize(b))
+}
+
+// The inputs already have normalized line endings. A second pass would
+// discard a literal carriage return immediately before a CRLF.
+func sameNormalizedLines(a, b string) bool {
 	if a == b {
 		return true
 	}
@@ -204,7 +209,7 @@ func compareStream(ref, got string, strict bool) (match, reordered bool, diff []
 	switch {
 	case ref == got:
 		return true, false, nil
-	case !strict && SameLines(ref, got):
+	case !strict && sameNormalizedLines(ref, got):
 		return true, true, nil
 	default:
 		return false, false, Diff(ref, got)
